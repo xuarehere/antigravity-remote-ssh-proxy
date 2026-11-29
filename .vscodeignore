@@ -5,3 +5,7 @@ src/**
 tsconfig.json
 esbuild.js
 *.vsix
+docker-manager/**
+kiro-claude-bridge/**
+scratch/**
+KIRO_IDE_HANDOVER.md

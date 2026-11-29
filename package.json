@@ -2,7 +2,7 @@
   "name": "antigravity-remote-ssh-proxy",
   "displayName": "Antigravity Remote SSH Proxy",
   "description": "Visual UI configuration, one-click toggleable proxy and network acceleration for Antigravity IDE remote development.",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "publisher": "xuarehere",
   "repository": {
     "type": "git",
@@ -82,17 +82,27 @@
         "antigravityRemoteProxy.proxyHost": {
           "type": "string",
           "default": "127.0.0.1",
-          "description": "本地通过 SSH 反向隧道转发到远端的代理主机 (默认 127.0.0.1)"
+          "description": "远程模式下使用的代理主机 (127.0.0.1 走本机隧道，或填写远端代理 IP 如 192.168.1.100)"
         },
         "antigravityRemoteProxy.proxyPort": {
           "type": "number",
           "default": 7897,
-          "description": "本地通过 SSH 反向隧道转发到远端的代理端口 (默认 7897)"
+          "description": "远程模式下使用的代理端口 (本机隧道如 7897，或远端直连如 7890)"
+        },
+        "antigravityRemoteProxy.localProxyHost": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Windows 本机模式下使用的代理主机 (默认 127.0.0.1，与远程模式完全隔离)"
+        },
+        "antigravityRemoteProxy.localProxyPort": {
+          "type": "number",
+          "default": 7897,
+          "description": "Windows 本机模式下使用的代理端口 (默认 7897，与远程模式完全隔离)"
         },
         "antigravityRemoteProxy.remoteHost": {
           "type": "string",
           "default": "",
-          "description": "远程主机别名或 SSH 地址（通常插件会自动检测，留空即可；如需手动覆盖可填如 -p 6600 root@10.192.41.183 或别名）"
+          "description": "远程主机别名或 SSH 地址（通常插件会自动检测，留空即可；如需手动覆盖可填如 -p 6600 root@192.168.1.100 或别名）"
         },
         "antigravityRemoteProxy.autoSetup": {
           "type": "boolean",

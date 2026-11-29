@@ -35,28 +35,36 @@ export class StatusBarManager {
   }
 
   public async update(): Promise<void> {
-    const host = this.controller.getProxyHost();
-    const port = this.controller.getProxyPort();
     const enabled = this.controller.isEnabled();
     const remoteHost = this.controller.detectRemoteHost();
+    const eff = this.controller.getEffectiveRemoteEndpoint();
     const envTag = remoteHost ? `[远程]` : `[本机]`;
     const envDesc = remoteHost ? `远程 (${remoteHost})` : 'Windows 本机';
 
     if (!enabled) {
       this.statusBarItem.text = `$(circle-slash) AI代理${envTag}: 纯直连`;
-      this.statusBarItem.tooltip = `Antigravity 代理: 已关闭 (纯直连模式)\n运行环境: ${envDesc}\n目标主机与端口: ${host}:${port}\n点击打开快捷操作菜单`;
+      this.statusBarItem.tooltip = `Antigravity 代理: 已关闭 (纯直连模式)\n运行环境: ${envDesc}\n点击打开快捷操作菜单`;
       this.statusBarItem.backgroundColor = undefined;
       return;
     }
 
-    const reachable = await this.controller.checkPort(port, host);
+    const reachable = await this.controller.checkPort(eff.port, eff.host);
+    const routeLabel = eff.shifted
+      ? `${eff.port}->${eff.localPort}`
+      : `${eff.port}`;
+    const routeDetail = eff.isDirectRemote
+      ? `远端直连代理 ${eff.host}:${eff.port}`
+      : eff.shifted
+        ? `抗冲突 SSH 隧道 127.0.0.1:${eff.port} -> 本机 ${eff.localPort}`
+        : `${eff.host}:${eff.port}`;
+
     if (reachable) {
-      this.statusBarItem.text = `$(plug) AI代理${envTag}: 开启 (${port})`;
-      this.statusBarItem.tooltip = `Antigravity 代理: 已开启 (走 ${host}:${port})\n运行环境: ${envDesc}\n代理端口状态: ✓ 正常连通\n点击打开快捷操作菜单`;
+      this.statusBarItem.text = `$(plug) AI代理${envTag}: 开启 (${routeLabel})`;
+      this.statusBarItem.tooltip = `Antigravity 代理: 已开启 (${routeDetail})\n运行环境: ${envDesc}\n代理端口状态: ✓ 正常连通\n点击打开快捷操作菜单`;
       this.statusBarItem.backgroundColor = undefined;
     } else {
-      this.statusBarItem.text = `$(warning) AI代理${envTag}: 未连通 (${port})`;
-      this.statusBarItem.tooltip = `Antigravity 代理: 已开启，但 ${host}:${port} 无法连通！\n运行环境: ${envDesc}\n请检查本地代理软件或 SSH 连接\n点击打开设置面板进行测试与诊断`;
+      this.statusBarItem.text = `$(warning) AI代理${envTag}: 未连通 (${eff.port})`;
+      this.statusBarItem.tooltip = `Antigravity 代理: 已开启，但 ${routeDetail} 无法连通！\n运行环境: ${envDesc}\n请检查本地/远端代理软件或 SSH 连接\n点击打开设置面板进行测试与诊断`;
       this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
     }
   }

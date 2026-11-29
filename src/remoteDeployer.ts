@@ -2,10 +2,10 @@ import { SshBridge } from './sshBridge';
 
 export class RemoteDeployer {
   /**
-   * Check if remote environment is already deployed with the wrapper.
+   * Check if remote environment is already deployed with the current v2.4.0 wrapper.
    */
   public async isDeployed(targetHost: string): Promise<boolean> {
-    const cmd = `[ -f "$HOME/.gemini/bin/agy.real" ] && grep -q "agy.real" "$HOME/.gemini/bin/agy" 2>/dev/null && echo "DEPLOYED"`;
+    const cmd = `[ -f "$HOME/.gemini/bin/agy.real" ] && grep -q "wrapper-v2.4.0" "$HOME/.gemini/bin/agy" 2>/dev/null && echo "DEPLOYED"`;
     const res = await SshBridge.execRemote(targetHost, cmd, 5000);
     return res.stdout.includes('DEPLOYED');
   }
@@ -15,6 +15,7 @@ export class RemoteDeployer {
    */
   public async deploy(targetHost: string, proxyHost = '127.0.0.1', proxyPort = 7897): Promise<boolean> {
     const wrapperScript = `#!/bin/bash
+# wrapper-v2.4.0
 CONF_FILE="$HOME/.antigravity-ide-server/proxy.conf"
 PROXY_HOST="${proxyHost}"
 PROXY_PORT="${proxyPort}"
@@ -26,10 +27,9 @@ if [ ! -f "$DISABLED_FLAG" ]; then
     export https_proxy="http://\${PROXY_HOST}:\${PROXY_PORT}"
     export HTTP_PROXY="http://\${PROXY_HOST}:\${PROXY_PORT}"
     export HTTPS_PROXY="http://\${PROXY_HOST}:\${PROXY_PORT}"
-    export all_proxy="socks5://\${PROXY_HOST}:\${PROXY_PORT}"
-    export ALL_PROXY="socks5://\${PROXY_HOST}:\${PROXY_PORT}"
-    export no_proxy="localhost,127.0.0.1,10.0.0.0/8,192.168.0.0/16"
-    export NO_PROXY="localhost,127.0.0.1,10.0.0.0/8,192.168.0.0/16"
+    unset all_proxy ALL_PROXY
+    export no_proxy="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+    export NO_PROXY="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
 else
     unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
 fi
@@ -91,7 +91,7 @@ case "$1" in
         ;;
     test)
         echo "Testing connection from container to Google AI..."
-        curl -sI -m 5 -x "http://\${PROXY_HOST}:\${PROXY_PORT}" https://aicode.googleapis.com
+        curl --noproxy '' -sI -m 5 -x "http://\${PROXY_HOST}:\${PROXY_PORT}" https://gemini.google.com/app
         ;;
     *)
         echo "Usage: $0 {on|off|toggle|status|test}"
@@ -108,6 +108,8 @@ mkdir -p "$HOME/.antigravity-ide-server/bin" "$HOME/.gemini/bin"
 
 PROXY_HOST="${proxyHost}"
 PROXY_PORT="${proxyPort}"
+printf 'PROXY_HOST="%s"\\nPROXY_PORT="%s"\\n' "$PROXY_HOST" "$PROXY_PORT" > "$HOME/.antigravity-ide-server/proxy.conf"
+
 TAR_URL="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.6-6212266538958848/linux-x64/cli_linux_x64.tar.gz"
 
 # 1. Check existing binary and backup to agy.real if not already done
@@ -117,9 +119,9 @@ fi
 
 # 2. If agy.real still doesn't exist, download via reverse proxy tunnel in seconds
 if [ ! -f "$HOME/.gemini/bin/agy.real" ]; then
-    echo "[DEPLOY] agy.real not found, accelerating download via reverse proxy \${PROXY_HOST}:\${PROXY_PORT}..."
+    echo "[DEPLOY] agy.real not found, accelerating download via proxy \${PROXY_HOST}:\${PROXY_PORT}..."
     TMP_DL="$HOME/.gemini/bin/agy.fast_download.tar.gz"
-    if curl -s -m 60 -x "http://\${PROXY_HOST}:\${PROXY_PORT}" -o "$TMP_DL" "$TAR_URL"; then
+    if curl --noproxy '' -s -m 60 -x "http://\${PROXY_HOST}:\${PROXY_PORT}" -o "$TMP_DL" "$TAR_URL"; then
         tar -xzf "$TMP_DL" -C "$HOME/.gemini/bin/" 2>/dev/null || true
         if [ -f "$HOME/.gemini/bin/agy" ] && ! grep -q "agy.real" "$HOME/.gemini/bin/agy" 2>/dev/null; then
             mv -f "$HOME/.gemini/bin/agy" "$HOME/.gemini/bin/agy.real"

@@ -3,6 +3,8 @@ import { ProxyController } from './proxyController';
 import { StatusBarManager } from './statusBar';
 import { DiagnosticsRunner } from './diagnostics';
 import { SettingsWebviewPanel } from './settingsWebview';
+import { TunnelManager } from './tunnelManager';
+import { SshBridge } from './sshBridge';
 
 export function activate(context: vscode.ExtensionContext) {
   const controller = new ProxyController();
@@ -27,30 +29,35 @@ export function activate(context: vscode.ExtensionContext) {
     }
 
     try {
+      await controller.syncStatusFromRemote();
+
       const port = controller.getProxyPort();
       const host = controller.getProxyHost();
+      let effectiveHost = host;
+      let effectivePort = port;
 
-      // 1. Establish reverse tunnel first so that remote downloads or pre-provisioning can use proxy
+      // 1. Establish conflict-free reverse tunnel if targeting local Windows proxy
       if (controller.isEnabled()) {
-        await controller.getTunnelManager().startTunnel(remoteHost, port, port);
-
-        // Update VS Code internal workspace http.proxy for extension host
-        try {
-          const httpConfig = vscode.workspace.getConfiguration('http');
-          await httpConfig.update('proxy', `http://${host}:${port}`, vscode.ConfigurationTarget.Workspace);
-        } catch {
-          // Ignore if no workspace folder open
+        if (TunnelManager.isLoopbackHost(host)) {
+          const tunnelRes = await controller.getTunnelManager().startTunnelWithFallback(remoteHost, port, port);
+          effectiveHost = '127.0.0.1';
+          effectivePort = tunnelRes.remotePort;
+        } else {
+          controller.getTunnelManager().stopTunnel();
         }
       }
 
-      await controller.syncStatusFromRemote();
       const isDeployed = await deployer.isDeployed(remoteHost);
       if (!isDeployed) {
-        await deployer.deploy(remoteHost, host, port);
+        await deployer.deploy(remoteHost, effectiveHost, effectivePort);
+      } else if (controller.isEnabled()) {
+        const safeHost = effectiveHost.replace(/'/g, '');
+        const confCmd = `mkdir -p "$HOME/.antigravity-ide-server" && printf 'PROXY_HOST="%s"\\nPROXY_PORT="%s"\\n' '${safeHost}' '${effectivePort}' > "$HOME/.antigravity-ide-server/proxy.conf"`;
+        await SshBridge.execRemote(remoteHost, confCmd, 4000);
       }
 
       if (controller.isEnabled()) {
-        // Ensure agy process on remote container is reloaded with proxy
+        // Ensure agy process on remote container is reloaded with updated proxy
         await controller.restartAgy(remoteHost);
       }
       await statusBar.update();
@@ -206,13 +213,15 @@ export function activate(context: vscode.ExtensionContext) {
 
     vscode.commands.registerCommand('antigravityRemoteProxy.status', async () => {
       const enabled = controller.isEnabled();
-      const host = controller.getProxyHost();
-      const port = controller.getProxyPort();
-      const tunnel = await controller.checkPort(port, host);
+      const eff = controller.getEffectiveRemoteEndpoint();
+      const tunnel = await controller.checkPort(eff.port, eff.host);
       const remote = controller.detectRemoteHost() || 'Windows 本机';
+      const routeInfo = eff.shifted
+        ? `${eff.host}:${eff.port} (自动避让映射 -> 本机 ${eff.localPort})`
+        : `${eff.host}:${eff.port}`;
 
       const msg = enabled
-        ? `[${remote}] 当前状态: 【已开启 (ON)】 | 代理端口 ${host}:${port}: ${tunnel ? '✓ 连通正常' : '✗ 未连通'}`
+        ? `[${remote}] 当前状态: 【已开启 (ON)】 | 代理通道 ${routeInfo}: ${tunnel ? '✓ 连通正常' : '✗ 未连通'}`
         : `[${remote}] 当前状态: 【已关闭 (OFF)】 | 纯直连模式`;
 
       vscode.window.showInformationMessage(msg);
@@ -227,15 +236,23 @@ export function activate(context: vscode.ExtensionContext) {
       }
       const host = controller.getProxyHost();
       const port = controller.getProxyPort();
+      let effectiveHost = host;
+      let effectivePort = port;
       if (controller.isEnabled()) {
-        await controller.getTunnelManager().startTunnel(remoteHost, port, port);
+        if (TunnelManager.isLoopbackHost(host)) {
+          const tunnelRes = await controller.getTunnelManager().startTunnelWithFallback(remoteHost, port, port);
+          effectiveHost = '127.0.0.1';
+          effectivePort = tunnelRes.remotePort;
+        } else {
+          controller.getTunnelManager().stopTunnel();
+        }
       }
-      const ok = await deployer.deploy(remoteHost, host, port);
+      const ok = await deployer.deploy(remoteHost, effectiveHost, effectivePort);
       if (ok) {
         if (controller.isEnabled()) {
           await controller.restartAgy(remoteHost);
         }
-        vscode.window.showInformationMessage('Antigravity 远端代理组件已成功部署！');
+        vscode.window.showInformationMessage(`Antigravity 远端代理组件已成功部署！(${effectiveHost}:${effectivePort})`);
         await statusBar.update();
       }
     }),

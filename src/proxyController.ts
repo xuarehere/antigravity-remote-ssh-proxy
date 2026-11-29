@@ -4,6 +4,15 @@ import { TunnelManager } from './tunnelManager';
 import { SshBridge } from './sshBridge';
 import { RemoteDeployer } from './remoteDeployer';
 
+export interface EffectiveEndpoint {
+  host: string;
+  port: number;
+  isTunnel: boolean;
+  isDirectRemote: boolean;
+  localPort: number;
+  shifted: boolean;
+}
+
 export class ProxyController implements vscode.Disposable {
   private tunnelManager: TunnelManager;
   private deployer: RemoteDeployer;
@@ -75,7 +84,7 @@ export class ProxyController implements vscode.Disposable {
       return null;
     }
 
-    // 1. Check workspace folders authority (e.g. ssh-remote+10.192.41.183-container-p6680-antigravity-plugin)
+    // 1. Check workspace folders authority
     const folders = vscode.workspace.workspaceFolders;
     if (folders && folders.length > 0) {
       for (const f of folders) {
@@ -143,13 +152,67 @@ export class ProxyController implements vscode.Disposable {
 
   public getProxyHost(): string {
     const config = vscode.workspace.getConfiguration('antigravityRemoteProxy');
+    if (!this.detectRemoteHost()) {
+      return config.get<string>('localProxyHost', '127.0.0.1').trim() || '127.0.0.1';
+    }
     return config.get<string>('proxyHost', '127.0.0.1').trim() || '127.0.0.1';
   }
 
   public getProxyPort(): number {
     const config = vscode.workspace.getConfiguration('antigravityRemoteProxy');
+    if (!this.detectRemoteHost()) {
+      const localPort = config.get<number>('localProxyPort', 7897);
+      return typeof localPort === 'number' && localPort > 0 && localPort <= 65535 ? localPort : 7897;
+    }
     const port = config.get<number>('proxyPort', 7897);
     return typeof port === 'number' && port > 0 && port <= 65535 ? port : 7897;
+  }
+
+  public isRemoteDirectProxy(host = this.getProxyHost()): boolean {
+    return Boolean(this.detectRemoteHost()) && !TunnelManager.isLoopbackHost(host);
+  }
+
+  /**
+   * Returns the actual active proxy endpoint inside the current environment
+   * (takes dynamic SSH tunnel port shifting into account).
+   */
+  public getEffectiveRemoteEndpoint(): EffectiveEndpoint {
+    const configuredHost = this.getProxyHost();
+    const configuredPort = this.getProxyPort();
+    const remoteHost = this.detectRemoteHost();
+
+    if (!remoteHost) {
+      return {
+        host: configuredHost,
+        port: configuredPort,
+        isTunnel: false,
+        isDirectRemote: false,
+        localPort: configuredPort,
+        shifted: false
+      };
+    }
+
+    if (!TunnelManager.isLoopbackHost(configuredHost)) {
+      return {
+        host: configuredHost,
+        port: configuredPort,
+        isTunnel: false,
+        isDirectRemote: true,
+        localPort: configuredPort,
+        shifted: false
+      };
+    }
+
+    const bindPort = this.tunnelManager.getRemoteBindPort();
+    const activePort = bindPort || configuredPort;
+    return {
+      host: '127.0.0.1',
+      port: activePort,
+      isTunnel: true,
+      isDirectRemote: false,
+      localPort: configuredPort,
+      shifted: bindPort !== null && bindPort !== configuredPort
+    };
   }
 
   public isEnabled(): boolean {
@@ -157,7 +220,7 @@ export class ProxyController implements vscode.Disposable {
   }
 
   /**
-   * Sync enabled state and configuration from remote container.
+   * Sync enabled state from remote container.
    */
   public async syncStatusFromRemote(): Promise<boolean> {
     const host = this.detectRemoteHost();
@@ -183,6 +246,12 @@ export class ProxyController implements vscode.Disposable {
     }
   }
 
+  private async writeRemoteProxyConf(remoteHost: string, effectiveHost: string, effectivePort: number): Promise<void> {
+    const safeHost = effectiveHost.replace(/'/g, '');
+    const remoteCmd = `mkdir -p "$HOME/.antigravity-ide-server" && printf 'PROXY_HOST="%s"\\nPROXY_PORT="%s"\\n' '${safeHost}' '${effectivePort}' > "$HOME/.antigravity-ide-server/proxy.conf"`;
+    await SshBridge.execRemote(remoteHost, remoteCmd, 4000);
+  }
+
   public async enable(): Promise<void> {
     const host = this.detectRemoteHost();
     const port = this.getProxyPort();
@@ -190,19 +259,25 @@ export class ProxyController implements vscode.Disposable {
 
     try {
       if (host) {
-        // --- Remote Container Branch ---
-        await this.tunnelManager.startTunnel(host, port, port);
-        try {
-          const httpConfig = vscode.workspace.getConfiguration('http');
-          await httpConfig.update('proxy', `http://${proxyHost}:${port}`, vscode.ConfigurationTarget.Workspace);
-        } catch {
-          // Ignore if no workspace folder open
+        // --- Remote Container / Workstation Branch ---
+        let effectiveHost = proxyHost;
+        let effectivePort = port;
+
+        if (TunnelManager.isLoopbackHost(proxyHost)) {
+          const tunnelRes = await this.tunnelManager.startTunnelWithFallback(host, port, port);
+          effectiveHost = '127.0.0.1';
+          effectivePort = tunnelRes.remotePort;
+        } else {
+          // Direct remote proxy (e.g. 192.168.1.100:7890) does not need SSH reverse tunnel
+          this.tunnelManager.stopTunnel();
         }
 
         await SshBridge.execRemote(host, 'rm -f "$HOME/.antigravity-ide-server/proxy.disabled"', 4000);
+        await this.writeRemoteProxyConf(host, effectiveHost, effectivePort);
+
         const isDeployed = await this.deployer.isDeployed(host);
         if (!isDeployed) {
-          await this.deployer.deploy(host, proxyHost, port);
+          await this.deployer.deploy(host, effectiveHost, effectivePort);
         }
         await this.restartAgy(host);
       } else {
@@ -223,14 +298,7 @@ export class ProxyController implements vscode.Disposable {
 
     try {
       if (host) {
-        // --- Remote Container Branch ---
-        try {
-          const httpConfig = vscode.workspace.getConfiguration('http');
-          await httpConfig.update('proxy', undefined, vscode.ConfigurationTarget.Workspace);
-        } catch {
-          // Ignore
-        }
-
+        // --- Remote Container / Workstation Branch ---
         const cmd = 'mkdir -p "$HOME/.antigravity-ide-server" && touch "$HOME/.antigravity-ide-server/proxy.disabled"';
         await SshBridge.execRemote(host, cmd, 4000);
         this.tunnelManager.stopTunnel();
@@ -262,30 +330,44 @@ export class ProxyController implements vscode.Disposable {
     const trimmedHost = (host || '127.0.0.1').trim();
     const portNum = Number(port) || 7897;
 
-    // 1. Update VS Code configuration
     const config = vscode.workspace.getConfiguration('antigravityRemoteProxy');
-    await config.update('proxyHost', trimmedHost, vscode.ConfigurationTarget.Global);
-    await config.update('proxyPort', portNum, vscode.ConfigurationTarget.Global);
-
     const remoteHost = this.detectRemoteHost();
-    if (remoteHost) {
-      // 2. Update remote container proxy.conf
-      const remoteCmd = `mkdir -p "$HOME/.antigravity-ide-server" && printf 'PROXY_HOST="%s"\\nPROXY_PORT="%s"\\n' '${trimmedHost}' '${portNum}' > "$HOME/.antigravity-ide-server/proxy.conf"`;
-      await SshBridge.execRemote(remoteHost, remoteCmd, 4000);
 
-      // 3. If currently enabled, ensure tunnel and restart agy
+    if (remoteHost) {
+      // Save remote proxy configuration without overwriting local Windows proxy settings
+      await config.update('proxyHost', trimmedHost, vscode.ConfigurationTarget.Global);
+      await config.update('proxyPort', portNum, vscode.ConfigurationTarget.Global);
+
+      let effectiveHost = trimmedHost;
+      let effectivePort = portNum;
+
       if (this.isEnabled()) {
-        await this.tunnelManager.startTunnel(remoteHost, portNum, portNum);
-        try {
-          const httpConfig = vscode.workspace.getConfiguration('http');
-          await httpConfig.update('proxy', `http://${trimmedHost}:${portNum}`, vscode.ConfigurationTarget.Workspace);
-        } catch {
-          // Ignore
+        if (TunnelManager.isLoopbackHost(trimmedHost)) {
+          // Force new tunnel allocation if host/local port changed
+          this.tunnelManager.stopTunnel();
+          const tunnelRes = await this.tunnelManager.startTunnelWithFallback(remoteHost, portNum, portNum);
+          effectiveHost = '127.0.0.1';
+          effectivePort = tunnelRes.remotePort;
+        } else {
+          this.tunnelManager.stopTunnel();
         }
+      }
+
+      await this.writeRemoteProxyConf(remoteHost, effectiveHost, effectivePort);
+
+      const isDeployed = await this.deployer.isDeployed(remoteHost);
+      if (!isDeployed) {
+        await this.deployer.deploy(remoteHost, effectiveHost, effectivePort);
+      }
+
+      if (this.isEnabled()) {
         await this.restartAgy(remoteHost);
       }
     } else {
-      // Local Windows: update global http.proxy if enabled
+      // Save local Windows proxy configuration separately
+      await config.update('localProxyHost', trimmedHost, vscode.ConfigurationTarget.Global);
+      await config.update('localProxyPort', portNum, vscode.ConfigurationTarget.Global);
+
       if (this.isEnabled()) {
         const httpConfig = vscode.workspace.getConfiguration('http');
         await httpConfig.update('proxy', `http://${trimmedHost}:${portNum}`, vscode.ConfigurationTarget.Global);
@@ -298,23 +380,18 @@ export class ProxyController implements vscode.Disposable {
     const host = this.detectRemoteHost();
     this.tunnelManager.stopTunnel();
 
-    try {
-      const httpConfig = vscode.workspace.getConfiguration('http');
-      await httpConfig.update('proxy', undefined, vscode.ConfigurationTarget.Workspace);
-      if (!host) {
+    if (!host) {
+      try {
+        const httpConfig = vscode.workspace.getConfiguration('http');
         await httpConfig.update('proxy', undefined, vscode.ConfigurationTarget.Global);
         await this.restartLocalAgy();
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
-    }
-
-    if (!host) {
       this.cachedEnabledState = false;
       return true;
     }
 
-    // Clean restore remote environment
     const success = await this.deployer.restore(host);
     this.cachedEnabledState = false;
     return success;

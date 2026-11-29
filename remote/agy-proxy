@@ -54,7 +54,7 @@ case "$1" in
         ;;
     test)
         echo "Testing connection from container to Google AI..."
-        curl -sI -m 5 -x "http://${PROXY_HOST}:${PROXY_PORT}" https://aicode.googleapis.com
+        curl --noproxy '' -sI -m 5 -x "http://${PROXY_HOST}:${PROXY_PORT}" https://gemini.google.com/app
         ;;
     *)
         echo "Usage: $0 {on|off|toggle|status|test}"

@@ -64,11 +64,15 @@ export class SettingsWebviewPanel {
             const port = parseInt(message.port, 10) || 7897;
 
             await this._controller.saveConfig(host, port);
-            vscode.window.showInformationMessage(`Antigravity 代理配置已保存！代理目标: ${host}:${port}，AI 服务已秒级重载。`);
+            const eff = this._controller.getEffectiveRemoteEndpoint();
+            const effText = eff.shifted
+              ? `${eff.host}:${eff.port} (自动避让冲突端口 -> 本机 ${eff.localPort})`
+              : `${eff.host}:${eff.port}`;
+            vscode.window.showInformationMessage(`Antigravity 代理配置已保存！生效通道: ${effText}，AI 服务已秒级重载。`);
             this.postMessage({
               type: 'saveResult',
               success: true,
-              message: `配置已成功保存！当前生效: ${host}:${port}`
+              message: `配置已成功保存！当前生效通道: ${effText}`
             });
             break;
           }
@@ -166,14 +170,22 @@ export class SettingsWebviewPanel {
     const proxyPort = this._controller.getProxyPort();
     const remoteHost = this._controller.detectRemoteHost();
     const isRemote = Boolean(remoteHost);
-    const envDesc = remoteHost ? `远程容器/主机 (${remoteHost})` : 'Windows 本机 (无需 SSH 隧道)';
+    const eff = this._controller.getEffectiveRemoteEndpoint();
+    const channelDesc = !isRemote
+      ? `本机直连代理 (${eff.host}:${eff.port})`
+      : eff.isDirectRemote
+        ? `远端直连代理 (${eff.host}:${eff.port}，免建隧道)`
+        : eff.shifted
+          ? `抗冲突 SSH 隧道 (远端 127.0.0.1:${eff.port} -> 本机 127.0.0.1:${eff.localPort})`
+          : `SSH 反向隧道 (远端 127.0.0.1:${eff.port} -> 本机 127.0.0.1:${eff.localPort})`;
+    const envDesc = remoteHost ? `远程主机 (${remoteHost})` : 'Windows 本机 (独立隔离配置)';
     const envIcon = isRemote ? '🌐' : '💻';
-    const hostHint = isRemote ? 'SSH 反向隧道监听的主机地址 (通常为 127.0.0.1)' : '本地代理工具监听的主机地址 (通常为 127.0.0.1)';
-    const portHint = isRemote ? '本地 Clash/代理映射到远端的端口 (如 7897)' : '本地 Clash / v2ray 等代理工具的端口 (如 7897)';
-    const testTitle = isRemote ? '🔍 远端真实网络连通性测试 (Remote Test)' : '🔍 本机网络连通性测试 (Local Test)';
+    const hostHint = isRemote ? '本机反向隧道请填 127.0.0.1；若走远端服务器自有代理请填其 IP' : '本地代理工具监听的主机地址 (通常为 127.0.0.1)';
+    const portHint = isRemote ? '本机代理端口或远端服务器代理端口 (如 7897 / 7890)' : '本地代理工具监听的端口 (如 7897)';
+    const testTitle = isRemote ? '🔍 远端真实出口与地区准入测试 (Remote Test)' : '🔍 本机网络连通性与地区准入测试 (Local Test)';
     const testDesc = isRemote
-      ? '点击“重新测试”按钮，将在<strong>远程容器内部</strong>实时检测 SSH 反向隧道连通性、Google AI 核心接口与 <strong>Google OAuth 账号认证接口</strong>的真实 HTTP 状态和毫秒延迟。'
-      : '点击“重新测试”按钮，将针对<strong>本机环境</strong>检测本地代理端口连通性、Google AI 核心接口与 <strong>Google OAuth 账号认证接口</strong>的真实 HTTP 状态和毫秒延迟。';
+      ? '点击测试按钮，将在<strong>远程环境内部</strong>真实穿透检测代理端口、出口 IP 归属地、<strong>Google Gemini 地区准入 (200/204)</strong> 与 Antigravity 核心接口状态。'
+      : '点击测试按钮，将针对<strong>本机环境</strong>真实检测代理端口、出口 IP 归属地、<strong>Google Gemini 地区准入 (200/204)</strong> 与 Antigravity 核心接口状态。';
 
     return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -484,6 +496,12 @@ export class SettingsWebviewPanel {
       color: var(--success);
     }
 
+    .diag-summary.warning {
+      background-color: rgba(204, 167, 0, 0.15);
+      border: 1px solid var(--warning);
+      color: var(--warning);
+    }
+
     .diag-summary.error {
       background-color: rgba(241, 76, 76, 0.15);
       border: 1px solid var(--error);
@@ -516,8 +534,9 @@ export class SettingsWebviewPanel {
             ${isEnabled ? '● 代理模式已开启' : '○ 纯直连模式'}
           </span>
         </div>
-        <div style="margin-top: 6px; font-size: 11px; opacity: 0.8; font-family: var(--font-mono);">
-          <span>${envIcon} 当前环境: <strong>${envDesc}</strong></span>
+        <div style="margin-top: 6px; font-size: 11px; opacity: 0.85; font-family: var(--font-mono);">
+          <div>${envIcon} 当前环境: <strong>${envDesc}</strong></div>
+          <div style="margin-top: 2px; opacity: 0.85;">🔌 当前通道: <strong>${channelDesc}</strong></div>
         </div>
       </div>
       <div>
